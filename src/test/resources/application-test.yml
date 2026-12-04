@@ -1,0 +1,27 @@
+# Settings shared by every integration test. One set of values means one Spring
+# context for the whole suite (fast), and no background worker: tests that need
+# delivery start their own workers so they control exactly what runs.
+app:
+  api:
+    admin-token: test-admin-token
+  security:
+    allow-private-networks: true
+  worker:
+    enabled: false
+    batch-size: 50
+    max-concurrency: 32
+    idle-poll-interval: 20ms
+    lease: 3s
+    shutdown-grace: 5s
+  delivery:
+    connect-timeout: 500ms
+    request-timeout: 1s
+    max-attempts: 3
+    backoff-initial: 50ms
+    backoff-max: 200ms
+    per-endpoint-batch: 20
+    max-in-flight-per-endpoint: 100
+  circuit-breaker:
+    failure-threshold: 3
+    cooldown: 1s
+    max-cooldown: 2s

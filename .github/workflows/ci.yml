@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit + integration tests (Testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # "sh ./mvnw" works even if the executable bit was lost in a Windows commit.
+      - name: Build and test
+        run: sh ./mvnw -B verify
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+
+  chaos-smoke:
+    name: Chaos smoke test (Docker Compose)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EVENTS: "5000"
+      KILL_INTERVAL_SECONDS: "3"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build images
+        run: docker compose --profile chaos build
+
+      - name: Publish 5,000 events while killing workers; fail if any event is lost
+        run: docker compose --profile chaos run --rm chaos
+
+      - name: Collect logs
+        if: always()
+        run: docker compose --profile chaos logs --no-color > compose.log 2>&1 || true
+
+      - name: Upload results and logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: chaos-smoke
+          path: |
+            results/
+            compose.log
+
+      - name: Tear down
+        if: always()
+        run: docker compose --profile chaos down -v

@@ -1,0 +1,69 @@
+spring:
+  application:
+    name: webhook-delivery-engine
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/webhooks}
+    username: ${DB_USER:webhooks}
+    password: ${DB_PASSWORD:webhooks}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+app:
+  api:
+    # Bearer token for /admin/**. Blank = admin API disabled (every call gets 401).
+    admin-token: ${ADMIN_TOKEN:}
+    max-payload-bytes: 262144
+    # How long the old signing secret keeps signing after a rotation.
+    secret-rotation-grace: 24h
+  security:
+    # Keep false in production: blocks endpoint URLs that point at private,
+    # loopback or cloud-metadata addresses (SSRF). Local Docker setups need true.
+    allow-private-networks: ${ALLOW_PRIVATE_NETWORKS:false}
+  worker:
+    # false = this process only serves the API (no delivery loop).
+    enabled: ${WORKER_ENABLED:true}
+    # Blank = hostname plus a random suffix.
+    id: ${WORKER_ID:}
+    batch-size: 50
+    max-concurrency: 64
+    idle-poll-interval: 250ms
+    # Must be longer than connect-timeout + request-timeout.
+    lease: 30s
+    shutdown-grace: 20s
+  delivery:
+    connect-timeout: 3s
+    request-timeout: 10s
+    # Retry schedule: 1s, 2s, 4s ... doubling up to 1h, with jitter. 15 attempts
+    # span about 1.5 to 3 hours before a delivery is dead-lettered.
+    max-attempts: 15
+    backoff-initial: 1s
+    backoff-max: 1h
+    backoff-multiplier: 2.0
+    # Fair claiming: at most this many rows from one endpoint per claimed batch...
+    per-endpoint-batch: 20
+    # ...and at most this many in flight to one endpoint across all workers.
+    max-in-flight-per-endpoint: 50
+    max-response-bytes: 1024
+  circuit-breaker:
+    failure-threshold: 5
+    cooldown: 30s
+    max-cooldown: 10m

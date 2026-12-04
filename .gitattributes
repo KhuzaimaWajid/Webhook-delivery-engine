@@ -1,0 +1,5 @@
+# Shell scripts must keep LF line endings even when checked out on Windows,
+# otherwise ./mvnw fails inside Linux containers and CI.
+/mvnw text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf

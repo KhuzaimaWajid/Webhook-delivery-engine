@@ -1,0 +1,188 @@
+# Local stack: PostgreSQL, one API instance, four delivery workers and a mock
+# receiver. The chaos and throughput tests run on demand:
+#
+#   docker compose --profile chaos run --rm --build chaos
+#   docker compose --profile throughput run --rm --build throughput
+#
+# Tear down (and delete the database): docker compose --profile chaos down -v
+
+name: webhooks
+
+x-engine-environment: &engine-environment
+  DB_URL: jdbc:postgresql://postgres:5432/webhooks
+  DB_USER: webhooks
+  DB_PASSWORD: webhooks
+  DB_POOL_SIZE: "20"
+  ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+  # The mock receiver lives on this private Docker network, so the SSRF guard has
+  # to allow private addresses here. Never set this in production.
+  ALLOW_PRIVATE_NETWORKS: "true"
+  # Shorter timings than production so a chaos run finishes in minutes.
+  APP_DELIVERY_CONNECTTIMEOUT: 2s
+  APP_DELIVERY_REQUESTTIMEOUT: 5s
+  APP_DELIVERY_BACKOFFMAX: 60s
+  APP_DELIVERY_MAXINFLIGHTPERENDPOINT: "200"
+  APP_WORKER_LEASE: 15s
+  APP_CIRCUITBREAKER_COOLDOWN: 5s
+  APP_CIRCUITBREAKER_MAXCOOLDOWN: 60s
+
+x-engine: &engine
+  image: webhook-delivery-engine:local
+  build: .
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+    start_period: 20s
+
+x-worker-environment: &worker-environment
+  <<: *engine-environment
+  WORKER_ENABLED: "true"
+  # Only the API instance runs database migrations.
+  SPRING_FLYWAY_ENABLED: "false"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: webhooks
+      POSTGRES_USER: webhooks
+      POSTGRES_PASSWORD: webhooks
+    # 5 app instances x 20 pooled connections, plus headroom.
+    command: ["postgres", "-c", "max_connections=200"]
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U webhooks -d webhooks"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    <<: *engine
+    environment:
+      <<: *engine-environment
+      WORKER_ENABLED: "false"
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker-1:
+    <<: *engine
+    environment:
+      <<: *worker-environment
+      WORKER_ID: worker-1
+    labels:
+      webhooks.role: worker
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker-2:
+    <<: *engine
+    environment:
+      <<: *worker-environment
+      WORKER_ID: worker-2
+    labels:
+      webhooks.role: worker
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker-3:
+    <<: *engine
+    environment:
+      <<: *worker-environment
+      WORKER_ID: worker-3
+    labels:
+      webhooks.role: worker
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker-4:
+    <<: *engine
+    environment:
+      <<: *worker-environment
+      WORKER_ID: worker-4
+    labels:
+      webhooks.role: worker
+    depends_on:
+      api:
+        condition: service_healthy
+
+  receiver:
+    image: webhook-mock-receiver:local
+    build: ./mock-receiver
+    restart: unless-stopped
+    ports:
+      - "${RECEIVER_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9090 && printf 'GET /_health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ok <&3"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  chaos:
+    image: webhook-load-tool:local
+    build: ./tools
+    profiles: ["chaos"]
+    command: ["chaos"]
+    environment:
+      API_URL: http://api:8080
+      RECEIVER_URL: http://receiver:9090
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+      EVENTS: ${EVENTS:-100000}
+      CONCURRENCY: ${CONCURRENCY:-32}
+      KILL_INTERVAL_SECONDS: ${KILL_INTERVAL_SECONDS:-5}
+      RESTART_DELAY_SECONDS: ${RESTART_DELAY_SECONDS:-3}
+      FAIL_RATE: ${FAIL_RATE:-0.05}
+      SLOW_RATE: ${SLOW_RATE:-0.002}
+      SLOW_MS: ${SLOW_MS:-7000}
+      DEAD_ENDPOINT: ${DEAD_ENDPOINT:-true}
+      DRAIN_TIMEOUT_SECONDS: ${DRAIN_TIMEOUT_SECONDS:-1800}
+    volumes:
+      # Lets the tool kill and restart worker containers.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./results:/results
+    depends_on: &tool-dependencies
+      api:
+        condition: service_healthy
+      receiver:
+        condition: service_healthy
+      worker-1:
+        condition: service_healthy
+      worker-2:
+        condition: service_healthy
+      worker-3:
+        condition: service_healthy
+      worker-4:
+        condition: service_healthy
+
+  throughput:
+    image: webhook-load-tool:local
+    build: ./tools
+    profiles: ["throughput"]
+    command: ["throughput"]
+    environment:
+      API_URL: http://api:8080
+      RECEIVER_URL: http://receiver:9090
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-local-admin-token}
+      TP_WORKERS: ${TP_WORKERS:-1,2,4}
+      TP_DELIVERIES: ${TP_DELIVERIES:-20000}
+      TP_ENDPOINTS: ${TP_ENDPOINTS:-8}
+      CONCURRENCY: ${CONCURRENCY:-64}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./results:/results
+    depends_on: *tool-dependencies
+
+volumes:
+  pgdata:
