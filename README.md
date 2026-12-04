@@ -2,6 +2,13 @@
 
 A service that apps send events to (`order.paid`, `user.signed_up`). It delivers each event to every customer URL that subscribed to it: **signed**, **retried** when it fails, and **never silently lost**. PostgreSQL is both the database and the queue: no Kafka, no RabbitMQ.
 
+## 65-second walkthrough
+
+
+https://github.com/user-attachments/assets/4353b0a1-0e97-46d0-9d5c-4e097609baa3
+
+
+
 Java 21 · Spring Boot 3.5 · PostgreSQL 16 · Testcontainers · Docker Compose · GitHub Actions
 
 ---
